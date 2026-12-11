@@ -14,14 +14,50 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Install Muse Code from Meta
+      - name: Check Meta API access before installing the CLI
+        shell: bash
+        env:
+          META_API_KEY: ${{ secrets.META_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, re, urllib.error, urllib.request
+          def report(text):
+              print(text, flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+                  out.write(text + '\n')
+          if datetime.datetime.now(datetime.timezone.utc) >= datetime.datetime(2026, 12, 16, 7, 59, tzinfo=datetime.timezone.utc):
+              report('Free Ember pilot window has ended; no API request made.')
+              raise SystemExit(1)
+          key = os.environ.get('META_API_KEY')
+          if not key:
+              report('Missing repository Actions secret META_API_KEY.')
+              raise SystemExit(1)
+          body = json.dumps({'model':'muse-ember-1.1','messages':[{'role':'user','content':'Reply with OK.'}],'max_completion_tokens':128}).encode()
+          req = urllib.request.Request('https://api.meta.ai/v1/chat/completions', data=body, headers={'Content-Type':'application/json','Authorization':'Bearer '+key})
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          try:
+              with urllib.request.build_opener(NoRedirect).open(req,timeout=25) as response:
+                  report('Meta API status: HTTP ' + str(response.status))
+          except urllib.error.HTTPError as exc:
+              raw = exc.read(8192).decode('utf-8','replace')
+              hints = [word for word in ('billing','payment','credit','quota','token','model') if re.search(r'\b'+word+r'\b',raw,re.I)]
+              report('Meta API rejected the request: HTTP '+str(exc.code)+(('; categories: '+', '.join(hints)) if hints else ''))
+              raise SystemExit(1)
+          except (OSError, TimeoutError) as exc:
+              report('Meta endpoint connection failed: '+type(exc).__name__)
+              raise SystemExit(1)
+          PY
+      - name: Install and verify Muse Code from Meta
         shell: bash
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location --proto '=https' https://dev.meta.ai/install.sh -o "$RUNNER_TEMP/muse-install.sh"
-          bash "$RUNNER_TEMP/muse-install.sh"
+          MUSE_UPGRADE_MODE=1 bash "$RUNNER_TEMP/muse-install.sh"
+          "$HOME/.local/bin/muse" --version
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Verify one headless model response in an empty workspace
+      - name: Verify one headless response in an empty workspace
         shell: bash
         env:
           META_API_KEY: ${{ secrets.META_API_KEY }}
@@ -29,12 +65,8 @@ jobs:
           MUSE_ENABLE_WEB_TOOLS: '0'
         run: |
           set -euo pipefail
-          if [ -z "$META_API_KEY" ]; then
-            echo 'Missing repository secret META_API_KEY' >&2
-            exit 1
-          fi
           workspace="$(mktemp -d "$RUNNER_TEMP/muse-smoke.XXXXXX")"
           cd "$workspace"
-          muse --version
           muse exec --workspace "$workspace" --no-session-log --contributor-mode off --max-model-steps 2 --model muse-ember-1.1 'Do not use tools or write files. Reply with exactly MUSE_CODE_CI_OK.' | tee "$RUNNER_TEMP/muse-smoke.out"
           grep -Fxq MUSE_CODE_CI_OK "$RUNNER_TEMP/muse-smoke.out"
+          echo 'Hosted Muse Code CLI returned the expected response.' >> "$GITHUB_STEP_SUMMARY"
