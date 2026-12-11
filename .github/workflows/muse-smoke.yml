@@ -1,0 +1,40 @@
+name: Muse Code cloud smoke test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: muse-code-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Install Muse Code from Meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' https://dev.meta.ai/install.sh -o "$RUNNER_TEMP/muse-install.sh"
+          bash "$RUNNER_TEMP/muse-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Verify one headless model response in an empty workspace
+        shell: bash
+        env:
+          META_API_KEY: ${{ secrets.META_API_KEY }}
+          MUSE_SHELL_DROP_META_API_KEY: '1'
+          MUSE_ENABLE_WEB_TOOLS: '0'
+        run: |
+          set -euo pipefail
+          if [ -z "$META_API_KEY" ]; then
+            echo 'Missing repository secret META_API_KEY' >&2
+            exit 1
+          fi
+          workspace="$(mktemp -d "$RUNNER_TEMP/muse-smoke.XXXXXX")"
+          cd "$workspace"
+          muse --version
+          muse exec --workspace "$workspace" --no-session-log --contributor-mode off --max-model-steps 2 --model muse-ember-1.1 'Do not use tools or write files. Reply with exactly MUSE_CODE_CI_OK.' | tee "$RUNNER_TEMP/muse-smoke.out"
+          grep -Fxq MUSE_CODE_CI_OK "$RUNNER_TEMP/muse-smoke.out"
